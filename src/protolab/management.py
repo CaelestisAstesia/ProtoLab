@@ -6,10 +6,12 @@ import subprocess
 import sys
 import threading
 import time
-import tomllib
+import os
+import tempfile
 
 from . import trace
-from .discovery import entries
+from .configuration import load_config
+from .discovery import StartupError, entries
 
 
 def protocols() -> dict:
@@ -53,33 +55,37 @@ class Session:
         """Start a mock using a local run.toml. Returns the instance descriptor path."""
         with self.lock:
             if self.process and self.process.poll() is None:
-                raise ValueError("this session already has a running instance")
-            config_path = Path(config).resolve(strict=True)
-            with config_path.open("rb") as source:
-                settings = tomllib.load(source)["run"]
+                raise StartupError("instance_active", "stop the running instance first")
+            config_path = Path(config).resolve()
+            settings, _, _ = load_config(config_path)
             ready = config_path.parent / settings["ready"]
-            if ready.exists():
-                raise FileExistsError(ready)
-            self.instance = None
-            self.process = subprocess.Popen(
-                [sys.executable, "-m", "protolab.cli", "serve", "--config", str(config_path)],
-                stdin=subprocess.DEVNULL, stdout=sys.stderr)
-            try:
-                deadline = time.monotonic() + 20
-                while self.process.poll() is None:
-                    if ready.exists():
-                        info = json.loads(ready.read_text())
-                        if info["pid"] != self.process.pid:
-                            raise ValueError("instance descriptor belongs to another process")
-                        self.instance = info
-                        return {"run": info["run"], "endpoint": info["endpoint"], "instance": str(ready)}
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError("mock startup timed out")
-                    time.sleep(.05)
-                raise ValueError(f"mock startup failed (exit {self.process.returncode})")
-            except BaseException:
-                self.close()
-                raise
+            with tempfile.TemporaryDirectory() as directory:
+                return self._launch(config_path, ready, Path(directory) / "diagnostic.json")
+
+    def _launch(self, config_path, ready, report):
+        self.instance = None
+        self.process = subprocess.Popen(
+            [sys.executable, "-m", "protolab.cli", "serve", "--config", str(config_path)],
+            env={**os.environ, "_PROTOLAB_STARTUP_REPORT": str(report)},
+            stdin=subprocess.DEVNULL, stdout=sys.stderr)
+        try:
+            deadline = time.monotonic() + 20
+            while self.process.poll() is None:
+                if ready.exists():
+                    info = json.loads(ready.read_text())
+                    if info["pid"] != self.process.pid:
+                        raise ValueError("instance descriptor belongs to another process")
+                    self.instance = info
+                    return {"run": info["run"], "endpoint": info["endpoint"], "instance": str(ready)}
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("mock startup timed out")
+                time.sleep(.05)
+            if report.exists():
+                raise StartupError(*json.loads(report.read_text(encoding="utf-8")))
+            raise StartupError("startup_failed", f"mock exited with status {self.process.returncode}")
+        except BaseException:
+            self.close()
+            raise
 
     def close(self):
         if self.process and self.process.poll() is None:

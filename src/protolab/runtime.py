@@ -9,6 +9,7 @@ import secrets
 import socket
 import uuid
 
+from .discovery import StartupError
 from .sdk import Datagram, DatagramSendError, Services, current_request
 from .trace import Trace, private_file
 
@@ -35,6 +36,7 @@ class Run:
         self.id = str(uuid.uuid4())
         self.token = secrets.token_urlsafe(32)
         self.events = deque(maxlen=1024)
+        self.events_changed = asyncio.Event()
         self.write_lock = asyncio.Lock()
         self.pending = set()
         self.by_peer = {}
@@ -74,9 +76,11 @@ class Run:
                     self.fail("trace_budget_exhausted")
                     self.events.append(await self.writer_call(self.trace.event, "trace_budget_exhausted",
                                                               size=size, budget=self.trace_budget))
+            self.events_changed.set()
             return record
 
     def fail(self, reason):
+        self.events_changed.set()
         self.failure = self.failure or reason
         self.server.should_exit = True
 
@@ -85,11 +89,17 @@ class Run:
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             await self.write(self.trace.event, "runtime", **self.identity)
-            self.sock.bind((self.host, self.port))
+            try:
+                self.sock.bind((self.host, self.port))
+            except OSError:
+                raise StartupError("bind_failed", "check run.host and choose an available run.port") from None
             self.sock.setblocking(False)
             self.local = self.sock.getsockname()
             if hasattr(self.plugin, "start"):
-                await self.plugin.start(Services(self.emit, self.send, self.spawn))
+                try:
+                    await self.plugin.start(Services(self.emit, self.send, self.spawn))
+                except Exception:
+                    raise StartupError("plugin_start_failed", "check plugin startup and [plugin] configuration") from None
             initial = dict(run=self.id, token=self.token, controlPort=control_port,
                            endpoint=self.local, pid=os.getpid())
             temporary = self.ready.with_name(self.ready.name + "." + self.id)

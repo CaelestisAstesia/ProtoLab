@@ -3,10 +3,11 @@ import argparse
 import json
 from pathlib import Path
 import sys
-import tomllib
+import os
 
 from .client import open_control, request_path
-from .discovery import selected
+from .configuration import load_config
+from .discovery import StartupError
 
 
 def show(document):
@@ -47,6 +48,8 @@ def parser():
             sub.add_argument("id")
         if name == "events":
             sub.add_argument("--after", type=int, default=0)
+            sub.add_argument("--limit", type=int, default=1024)
+            sub.add_argument("--wait-seconds", type=float, default=0)
             sub.add_argument("--follow", action="store_true")
     return root
 
@@ -88,14 +91,12 @@ def run(args):
     if args.command == "serve":
         from .control import serve
         from .runtime import Run
-        with args.config.open("rb") as stream:
-            doc = tomllib.load(stream)
-        settings = doc["run"]
-        if set(doc) - {"run", "plugin"} or set(settings) - {"protocol", "trace", "ready", "host", "port", "trace_budget"}:
-            raise ValueError("unknown configuration field")
+        settings, options, entry = load_config(args.config)
         directory = args.config.resolve().parent
-        entry = selected(settings["protocol"])
-        plugin = entry.load()(doc.get("plugin", {}), directory)
+        try:
+            plugin = entry.load()(options, directory)
+        except Exception:
+            raise StartupError("plugin_init_failed", "check plugin installation and [plugin] options") from None
         identity = {"protocol": entry.name, "distribution": entry.dist.name, "version": entry.dist.version,
                     "sdkMajor": 1, "traceSchema": 1, "observation": "application_udp"}
         serve(Run(plugin, directory / settings["trace"], directory / settings["ready"],
@@ -109,7 +110,7 @@ def run(args):
     elif args.command == "request":
         path = request_path(args.id)
     elif args.command == "events":
-        path = f"events?after={args.after}"
+        path = f"events?after={args.after}&limit={args.limit}&wait_seconds={args.wait_seconds}"
     else:
         path = paths[args.command]
     body = args.input.read_bytes() if args.command == "call" else None
@@ -121,7 +122,8 @@ def run(args):
             for line in response:
                 print(line.decode().rstrip(), flush=True)
         return 0
-    with open_control(info, path, method=method, body=body) as response:
+    timeout = 28 if args.command == "events" else 8
+    with open_control(info, path, method=method, body=body, timeout=timeout) as response:
         result = json.load(response)
     show(result)
     return int(args.command == "call" and result.get("state") != "completed")
@@ -131,6 +133,12 @@ def main():
     args = parser().parse_args()
     try:
         return run(args)
+    except StartupError as error:
+        report = os.environ.get("_PROTOLAB_STARTUP_REPORT")
+        if report and args.command == "serve":
+            Path(report).write_text(json.dumps([error.code, error.detail]), encoding="utf-8")
+        print(f"protolab: {error}", file=sys.stderr)
+        return 2
     except (OSError, ValueError, KeyError, RuntimeError) as error:
         print(f"protolab: {error}", file=sys.stderr)
         return 2

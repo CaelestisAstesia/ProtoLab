@@ -6,12 +6,14 @@ import hmac
 import sqlite3
 import json
 import socket
+from itertools import islice
 
-from fastapi import FastAPI, Header, HTTPException, Depends
+from fastapi import FastAPI, Header, HTTPException, Depends, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, ConfigDict
 import uvicorn
 
+from .discovery import StartupError
 from .sdk import DatagramSendError, current_request
 
 
@@ -35,9 +37,23 @@ def serve(run):
         control.listen()
         port = control.getsockname()[1]
 
+        startup_error = None
+
         @asynccontextmanager
         async def lifespan(app):
-            await run.start(port)
+            nonlocal startup_error
+            try:
+                await run.start(port)
+            except StartupError as error:
+                startup_error = error
+            except FileExistsError:
+                startup_error = StartupError("output_exists", "choose fresh run.ready and run.trace paths")
+            except OSError:
+                startup_error = StartupError("startup_io_failed", "check output permissions and run.port")
+            except Exception:
+                startup_error = StartupError("startup_failed", "check plugin startup and archive configuration")
+            if startup_error:
+                raise startup_error
             try:
                 yield
             finally:
@@ -78,7 +94,9 @@ def serve(run):
             return run.plugin.capabilities
 
         @app.get("/v1/events")
-        async def events(after: int = 0, follow: bool = False):
+        async def events(after: int = 0, follow: bool = False,
+                         limit: int = Query(1024, ge=1, le=1024),
+                         wait_seconds: float = Query(0, ge=0, le=20, allow_inf_nan=False)):
             if follow:
                 async def stream():
                     cursor = after
@@ -93,8 +111,23 @@ def serve(run):
                             yield json.dumps({"cursor": cursor}) + "\n"
                         await asyncio.sleep(1)
                 return StreamingResponse(stream(), media_type="application/x-ndjson")
-            return {"run": run.id, "earliest": run.events[0]["sequence"] if run.events else None,
-                    "events": [e for e in run.events if e["sequence"] > after]}
+            deadline = asyncio.get_running_loop().time() + wait_seconds
+            while not run.server.should_exit and (not run.events or run.events[-1]["sequence"] <= after):
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    break
+                run.events_changed.clear()
+                try:
+                    await asyncio.wait_for(run.events_changed.wait(), remaining)
+                except TimeoutError:
+                    break
+            earliest = run.events[0]["sequence"] if run.events else None
+            batch = list(islice((e for e in run.events if e["sequence"] > after), limit + 1))
+            rows = batch[:limit]
+            return {"run": run.id, "earliest": earliest, "events": rows,
+                    "gap": earliest is not None and after + 1 < earliest,
+                    "nextCursor": rows[-1]["sequence"] if rows else after,
+                    "hasMore": len(batch) > limit}
 
         @app.get("/v1/requests")
         @app.get("/v1/requests/{identity}")
@@ -146,6 +179,7 @@ def serve(run):
         @app.post("/v1/stop")
         async def stop():
             run.server.should_exit = True
+            run.events_changed.set()
             return {"run": run.id, "state": "stopping"}
 
         run.server = uvicorn.Server(uvicorn.Config(app, access_log=False, log_level="error",
@@ -155,5 +189,7 @@ def serve(run):
         except KeyboardInterrupt:
             if not run.server.started:
                 raise
+        if startup_error:
+            raise startup_error
         if run.failure or not run.server.started:
             raise RuntimeError(run.failure or "startup_failed")

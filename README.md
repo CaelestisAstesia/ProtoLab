@@ -2,11 +2,16 @@
 
 ProtoLab 是可扩展的本地 UDP Mock 服务器，提供命令行、HTTP API 和 MCP 接口。内置 echo 示例逐字节回送数据，并把收发事件记录为 Wireshark 可读的 pcapng。
 
-## 支持的协议
+## 支持的协议与插件
 
-| 协议 ID | 传输方式 | 内置行为 |
-|---|---|---|
-| `echo` | UDP（IPv4 回环） | 将收到的数据报原样返回给发送方，并将收发记录写入 pcapng。 |
+| 内置插件 | 协议 ID | 提供包 | 传输与行为 |
+|---|---|---|---|
+| [Echo](src/protolab/echo.py) | `echo` | `protolab` | 通过 IPv4 回环 UDP 原样回送数据报，宿主将收发记录写入 pcapng。 |
+
+Echo 提供两个控制动作：
+
+- `status` 返回累计收包数、当前对端的标识 `generation` 和标签。
+- `fixture_message` 使用当前 `generation` 和十六进制数据 `hex` 向最近发来数据报的对端发送消息，可同时更新标签。
 
 配置时将 `[run].protocol` 设为表中的协议 ID。安装第三方插件后，可用 `protolab protocols list` 查看当前环境支持的全部协议。
 
@@ -27,8 +32,29 @@ protolab serve --config examples/echo/run.toml
 ```sh
 protolab status --instance examples/echo/instance.json
 protolab describe --instance examples/echo/instance.json
+```
+
+让客户端读取实例公布的地址，发送第一条消息：
+
+```sh
+python - <<'PYTHON'
+import json
+import socket
+from pathlib import Path
+endpoint = json.loads(Path("examples/echo/instance.json").read_text())["endpoint"]
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+    client.settimeout(3)
+    client.sendto(b"hello", tuple(endpoint))
+    print(client.recv(128))  # b'hello'
+PYTHON
+```
+
+停止后校验归档，并查看第一个报文：
+
+```sh
 protolab stop --instance examples/echo/instance.json
 protolab trace verify examples/echo/echo.pcapng
+protolab trace inspect examples/echo/echo.pcapng --packet 1
 ```
 
 用 wheel 安装时，可在私有工作目录新建如下配置。准备好输出目录，每次运行使用新的 trace 文件名。
@@ -65,6 +91,10 @@ codex mcp add protolab -- "$(command -v protolab)" mcp
 使用 protocols 发现插件，start_run 启动配置，或用 attach_run 连接已有实例。在线工具支持调用动作、查询结果、查看事件与报文、添加标记和停止。trace_verify、trace_inspect 和 trace_recover 可在停机后处理归档。每个管理会话可托管一个实例，断开时自动关闭自己启动的进程。
 
 协议插件通过 Python entry point 组 `protolab.protocols.v1` 注册。内置示例见 [echo 实现](src/protolab/echo.py)，接口见 [插件 SDK](src/protolab/sdk.py)。
+
+事件查询支持 after、limit 和 wait_seconds（最多 20 秒）。返回的 nextCursor 用于续读，hasMore 表示当页后仍有数据，gap 表示早期事件已经离开在线缓冲区。CLI 对应参数为 `events --after N --limit N --wait-seconds N`，持续输出使用 `--follow`。
+
+第三方插件的工厂签名、生命周期和独立 wheel 验收流程见[插件开发指南](docs/plugins.md)。
 
 ## 许可证
 

@@ -7,3 +7,4 @@ dist/
 .venv/
 instance.json
 *.pcap
+/probe-dist/

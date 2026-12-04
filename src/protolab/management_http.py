@@ -10,6 +10,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse
 import uvicorn
 
+from .discovery import StartupError
 from .management import Session, protocols, trace_inspect, trace_recover, trace_verify
 from .privatefile import private_file
 
@@ -41,6 +42,8 @@ def serve_management(ready):
         app = FastAPI(lifespan=lifespan, dependencies=[Depends(authorize)])
 
         async def invalid(request, error):
+            if isinstance(error, StartupError):
+                return JSONResponse({"code": error.code, "detail": error.detail}, status_code=400)
             return JSONResponse({"detail": str(error)}, status_code=400)
 
         for error in (ValueError, OSError, KeyError):

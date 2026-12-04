@@ -1,4 +1,5 @@
 """MCP stdio adapter for managed and externally started instances."""
+import asyncio
 import json
 import time
 from contextlib import asynccontextmanager
@@ -59,10 +60,10 @@ def serve_stdio(path):
             raise ValueError("start a run first")
         return instance
 
-    def call(route, body=None, *, post=False):
+    def call(route, body=None, *, post=False, timeout=8):
         data = None if body is None else json.dumps(body, allow_nan=False).encode()
         try:
-            with open_control(current(), route, method="POST" if post else "GET", body=data) as response:
+            with open_control(current(), route, method="POST" if post else "GET", body=data, timeout=timeout) as response:
                 return json.load(response)
         except HTTPError as error:
             with error:
@@ -90,15 +91,16 @@ def serve_stdio(path):
         """Look up a previously submitted action in this run."""
         return call(request_path(request_id))
 
-    @server.tool()
-    def events(after: int = 0, limit: int = 50, wait_seconds: float = 0) -> dict:
-        """Read recent events after a sequence. Continue with nextCursor; gap flags lost live history."""
+    def read_events(after, limit, wait_seconds):
         if after < 0 or not 1 <= limit <= 128:
             raise ValueError("expected after >= 0 and limit in 1..128")
-        batch = call(f"events?after={after}")
         if not 0 <= wait_seconds <= 20:
             raise ValueError("expected wait_seconds in 0..20")
         deadline = time.monotonic() + wait_seconds
+        batch = call(f"events?after={after}&limit={limit}&wait_seconds={wait_seconds}", timeout=wait_seconds + 8)
+        if "nextCursor" in batch:
+            return batch
+        # Older hosts ignore pagination and waiting parameters.
         while not batch["events"] and time.monotonic() < deadline:
             time.sleep(min(.2, max(0, deadline - time.monotonic())))
             batch = call(f"events?after={after}")
@@ -107,6 +109,11 @@ def serve_stdio(path):
                 "gap": bool(batch["earliest"] and after + 1 < batch["earliest"]),
                 "nextCursor": rows[-1]["sequence"] if rows else after,
                 "hasMore": len(batch["events"]) > limit}
+
+    @server.tool()
+    async def events(after: int = 0, limit: int = 50, wait_seconds: float = 0) -> dict:
+        """Read recent events after a sequence. Continue with nextCursor; gap flags lost live history."""
+        return await asyncio.to_thread(read_events, after, limit, wait_seconds)
 
     @server.tool()
     def packet(number: int) -> dict:
