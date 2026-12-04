@@ -1,0 +1,5 @@
+[run]
+protocol = "echo"
+port = 0
+ready = "instance.json"
+trace = "echo.pcapng"

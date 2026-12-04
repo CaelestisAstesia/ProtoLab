@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "protolab"
+version = "0.1.0"
+description = "Local UDP mock server with pluggable protocols and pcapng tracing"
+readme = "README.md"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = ["python-pcapng==2.1.1", "fastapi==0.165.0", "uvicorn==0.55.0", "pywin32==312; sys_platform == 'win32'"]
+
+[project.optional-dependencies]
+mcp = ["mcp==1.30.0"]
+
+[project.scripts]
+protolab = "protolab.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[project.entry-points."protolab.protocols.v1"]
+echo = "protolab.echo:create"

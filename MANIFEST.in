@@ -1,0 +1,2 @@
+include examples/echo/run.toml
+include tests/test_echo.py
