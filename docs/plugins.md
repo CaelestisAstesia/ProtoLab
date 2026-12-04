@@ -28,3 +28,7 @@ python -m unittest discover -s tests -v
 ```
 
 测试插件只安装在验收环境，宿主 wheel 仅内置 echo。上游插件可复用同样的流程，以自己的动作、请求和响应替换测试断言。
+
+## TCP 字节流
+
+原有 v1 插件默认使用 UDP。支持字节流的插件可声明 `transports = ("udp", "tcp")`。配置 `run.transport = "tcp"` 后，每个 receive 调用携带该连接按序读到的一段字节（最多 65507 字节）。应用协议可以按 peer 缓存并自行分帧；不同连接可并发。可选异步钩子 `disconnected(peer)` 用于在 EOF、断开或停机时释放连接状态。TCP 发送只面向已有连接。收到对端写入半关闭后，宿主处理已读取的数据并关闭连接。

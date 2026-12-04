@@ -5,6 +5,7 @@ from protolab.sdk import Decision
 
 
 class Echo:
+    transports = ("udp", "tcp")
     capabilities = {
         "status": {"description": "Read the current fixture generation and label", "inputSchema": {"type": "object", "additionalProperties": False}},
         "fixture_message": {
@@ -64,6 +65,11 @@ class Echo:
     async def set_label(self, label):
         self.label = label
         await self.services.emit("label_changed", {"label": label})
+
+    async def disconnected(self, peer):
+        async with self.lock:
+            if self.peer == peer:
+                self.peer = self.generation = None
 
     async def close(self):
         self.peer = None

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "protolab"
-version = "0.1.1"
-description = "Local UDP mock server with pluggable protocols and pcapng tracing"
+version = "0.2.0"
+description = "Local UDP and TCP mock server with pluggable protocols and pcapng tracing"
 readme = "README.md"
 license = "AGPL-3.0-only"
 license-files = ["LICENSE"]

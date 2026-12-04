@@ -1,12 +1,14 @@
 # ProtoLab
 
-ProtoLab 是可扩展的本地 UDP Mock 服务器，提供命令行、HTTP API 和 MCP 接口。内置 echo 示例逐字节回送数据，并把收发事件记录为 Wireshark 可读的 pcapng。
+[English](README.en.md)
+
+ProtoLab 是可扩展的本地 UDP/TCP Mock 服务器，提供命令行、HTTP API 和 MCP 接口。内置 echo 示例逐字节回送数据，并把收发事件记录为 Wireshark 可读的 pcapng。
 
 ## 支持的协议与插件
 
 | 内置插件 | 协议 ID | 提供包 | 传输与行为 |
 |---|---|---|---|
-| [Echo](src/protolab/echo.py) | `echo` | `protolab` | 通过 IPv4 回环 UDP 原样回送数据报，宿主将收发记录写入 pcapng。 |
+| [Echo](src/protolab/echo.py) | `echo` | `protolab` | 通过 IPv4 回环 UDP 回送数据报，或通过 TCP 回送字节流，宿主将收发记录写入 pcapng。 |
 
 Echo 提供两个控制动作：
 
@@ -66,6 +68,12 @@ port = 0
 ready = "instance.json"
 trace = "echo.pcapng"
 ```
+
+## 运行 TCP echo
+
+将上面的配置保存为 `tcp.toml`，在 `[run]` 中加入 `transport = "tcp"`，并选择新的归档名。执行 `protolab serve --config tcp.toml`。客户端使用 TCP 连接回环端点，可连续发送数据，收到的所有字节按原序返回。省略 transport 时默认使用 UDP。
+
+TCP 提供字节流。插件按读取顺序收到数据块，一次写入可能分多次读取，多次写入也可能合并。需要消息边界的插件应自行分帧。pcapng 记录每次应用层读取和写入的内容，TCP 首部、重传和握手不在采集范围内。
 
 ## HTTP API
 

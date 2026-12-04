@@ -97,11 +97,14 @@ def run(args):
             plugin = entry.load()(options, directory)
         except Exception:
             raise StartupError("plugin_init_failed", "check plugin installation and [plugin] options") from None
+        transport = settings.get("transport", "udp")
+        if transport == "tcp" and transport not in getattr(plugin, "transports", ()):
+            raise StartupError("unsupported_transport", "plugin must declare TCP stream support")
         identity = {"protocol": entry.name, "distribution": entry.dist.name, "version": entry.dist.version,
-                    "sdkMajor": 1, "traceSchema": 1, "observation": "application_udp"}
+                    "sdkMajor": 1, "traceSchema": 1, "observation": f"application_{transport}", "transport": transport}
         serve(Run(plugin, directory / settings["trace"], directory / settings["ready"],
                   settings.get("port", 0), settings.get("trace_budget"), identity,
-                  settings.get("host", "127.0.0.1")))
+                  settings.get("host", "127.0.0.1"), transport))
         return 0
     info = json.loads(args.instance.read_text())
     paths = {"status": "run", "describe": "capabilities", "stop": "stop", "mark": "marks", "call": "requests"}

@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "protolab-contract-probe"
 version = "1.0.0"
 requires-python = ">=3.11"
-dependencies = ["protolab>=0.1,<0.2"]
+dependencies = ["protolab>=0.1,<0.3"]
 
 [project.entry-points."protolab.protocols.v1"]
 contract-probe = "host_probe:create"

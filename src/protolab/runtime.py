@@ -1,4 +1,4 @@
-"""Local UDP service. The plugin owns protocol decisions."""
+"""Local UDP and TCP service. The plugin owns protocol decisions."""
 import asyncio
 from collections import OrderedDict, deque
 from ipaddress import IPv4Address
@@ -15,7 +15,7 @@ from .trace import Trace, private_file
 
 
 class Run:
-    def __init__(self, plugin, trace, ready, port, trace_budget=None, identity=None, host="127.0.0.1"):
+    def __init__(self, plugin, trace, ready, port, trace_budget=None, identity=None, host="127.0.0.1", transport="udp"):
         if trace_budget is not None and (type(trace_budget) is not int or trace_budget < 1024):
             raise ValueError("trace_budget must be at least 1024 bytes")
         self.identity = identity or {}
@@ -31,6 +31,10 @@ class Run:
         self.ready = Path(ready)
         if not isinstance(host, str) or not IPv4Address(host).is_loopback:
             raise ValueError("host must be a loopback IPv4 address")
+        self.transport = transport
+        self.connections = {}
+        self.clients = set()
+        self.idle_readers = set()
         self.host = host
         self.port = port
         self.id = str(uuid.uuid4())
@@ -86,11 +90,14 @@ class Run:
 
     async def start(self, control_port):
         self.trace = Trace(self.trace_path, self.id)
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        kind = socket.SOCK_STREAM if self.transport == "tcp" else socket.SOCK_DGRAM
+        self.sock = socket.socket(socket.AF_INET, kind)
         try:
             await self.write(self.trace.event, "runtime", **self.identity)
             try:
                 self.sock.bind((self.host, self.port))
+                if self.transport == "tcp":
+                    self.sock.listen(128)
             except OSError:
                 raise StartupError("bind_failed", "check run.host and choose an available run.port") from None
             self.sock.setblocking(False)
@@ -101,7 +108,7 @@ class Run:
                 except Exception:
                     raise StartupError("plugin_start_failed", "check plugin startup and [plugin] configuration") from None
             initial = dict(run=self.id, token=self.token, controlPort=control_port,
-                           endpoint=self.local, pid=os.getpid())
+                           endpoint=self.local, transport=self.transport, pid=os.getpid())
             temporary = self.ready.with_name(self.ready.name + "." + self.id)
             with private_file(temporary) as out:
                 out.write(json.dumps(initial).encode())
@@ -110,7 +117,7 @@ class Run:
                 os.link(temporary, self.ready)
             finally:
                 temporary.unlink(missing_ok=True)
-            self.receiver = asyncio.create_task(self.receive())
+            self.receiver = asyncio.create_task(self.accept() if self.transport == "tcp" else self.receive())
         except BaseException:
             self.closing = True
             try:
@@ -119,6 +126,51 @@ class Run:
                 self.sock.close()
                 self.trace.close(False)
             raise
+
+    async def accept(self):
+        loop = asyncio.get_running_loop()
+        try:
+            while not self.failure:
+                sock, peer = await loop.sock_accept(self.sock)
+                if len(self.connections) >= 256 or peer in self.connections:
+                    sock.close()
+                    continue
+                self.connections[peer] = (sock, asyncio.Lock())
+                task = asyncio.create_task(self.read_stream(sock, peer))
+                self.clients.add(task)
+                task.add_done_callback(self.clients.discard)
+        except OSError:
+            self.fail("accept_failed")
+
+    async def read_stream(self, sock, peer):
+        loop = asyncio.get_running_loop()
+        try:
+            while not self.closing and not self.failure:
+                task = asyncio.current_task()
+                self.idle_readers.add(task)
+                try:
+                    data = await loop.sock_recv(sock, 65507)
+                finally:
+                    self.idle_readers.discard(task)
+                if not data:
+                    break
+                rec = await self.write(self.trace.packet, "receive", data, peer, self.local)
+                self.peers.add(peer)
+                await self.handle(Datagram(rec["packet"], data, peer, self.local), None)
+        except OSError:
+            pass  # A disconnected client only ends its own stream.
+        except Exception:
+            self.fail("receive_failed")
+        finally:
+            self.peers.discard(peer)
+            sock.close()
+            try:
+                if hasattr(self.plugin, "disconnected"):
+                    await self.plugin.disconnected(peer)
+            except Exception:
+                self.fail("plugin_disconnect_failed")
+            finally:
+                self.connections.pop(peer, None)
 
     async def receive(self):
         loop = asyncio.get_running_loop()
@@ -195,10 +247,17 @@ class Run:
     async def submit(self, peer, payload, comment, related):
         if peer not in self.peers or not isinstance(payload, bytes) or len(payload) > 65507:
             raise ValueError("invalid datagram or unobserved peer")
+        connection = self.connections.get(peer)
         attempt = await self.write(self.trace.event, "send_attempt", related=related,
                                    payload=payload.hex(), comment=comment, request=current_request.get())
         try:
-            await asyncio.get_running_loop().sock_sendto(self.sock, payload, peer)
+            loop = asyncio.get_running_loop()
+            if connection is None:
+                await loop.sock_sendto(self.sock, payload, peer)
+            else:
+                sock, lock = connection
+                async with lock:
+                    await loop.sock_sendall(sock, payload)
         except OSError as error:
             await self.write(self.trace.event, "send_error", attempt=attempt["sequence"],
                              errno=error.errno)
@@ -215,6 +274,9 @@ class Run:
                              comment=decision.comment)
             if decision.reply is not None:
                 await self.send(packet.peer, decision.reply, decision.reply_comment, packet.packet_id)
+        except DatagramSendError:
+            if self.transport == "udp":
+                self.fail("packet_handling_failed")
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -227,11 +289,13 @@ class Run:
         self.closing = True
         self.receiver.cancel()
         await asyncio.gather(self.receiver, return_exceptions=True)
+        for reader in self.idle_readers:
+            reader.cancel()
         if self.ingesting is not None:
             await asyncio.gather(self.ingesting, return_exceptions=True)
         try:
             async with asyncio.timeout(5):
-                await asyncio.gather(*tuple(self.pending))
+                await asyncio.gather(*tuple(self.pending), *tuple(self.clients), return_exceptions=True)
         except TimeoutError:
             self.fail("shutdown_timeout")
         finally:

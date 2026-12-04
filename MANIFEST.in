@@ -4,3 +4,4 @@ include tests/plugin/pyproject.toml
 include tests/plugin/src/host_probe/__init__.py
 include docs/plugins.md
 include CHANGELOG.md
+include README.en.md

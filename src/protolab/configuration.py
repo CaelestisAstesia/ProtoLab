@@ -21,12 +21,14 @@ def load_config(path):
         raise StartupError("invalid_config", "expected [plugin] table")
     if set(doc) - {"run", "plugin"}:
         raise StartupError("invalid_config", "unknown top-level field")
-    allowed = {"protocol", "ready", "trace", "host", "port", "trace_budget"}
+    allowed = {"protocol", "ready", "trace", "host", "port", "trace_budget", "transport"}
     if set(run) - allowed:
         raise StartupError("invalid_config", "unknown field in [run]")
     for key in ("protocol", "ready", "trace"):
         if not isinstance(run.get(key), str) or not run[key].strip():
             raise StartupError("invalid_config", f"run.{key} requires a non-empty string")
+    if run.get("transport", "udp") not in ("udp", "tcp"):
+        raise StartupError("invalid_config", "run.transport must be udp or tcp")
     port = run.get("port", 0)
     if type(port) is not int or not 0 <= port <= 65535:
         raise StartupError("invalid_config", "run.port must be an integer in 0..65535")
