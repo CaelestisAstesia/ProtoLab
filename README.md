@@ -99,3 +99,5 @@ codex mcp add protolab -- "$(command -v protolab)" mcp
 ## 许可证
 
 ProtoLab 使用 GNU Affero General Public License 第 3 版（AGPL-3.0-only）。完整条款见 [LICENSE](LICENSE)。
+
+[更新日志](CHANGELOG.md)
