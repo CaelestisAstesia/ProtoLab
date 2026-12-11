@@ -4,6 +4,10 @@
 
 ProtoLab is a local UDP and TCP mock server. Run a protocol plugin on IPv4 loopback, control it from the CLI, HTTP API or MCP, and inspect application traffic in Wireshark using the resulting pcapng archive.
 
+## External plugins
+
+[Dr.COM D520 v0.1.0](https://github.com/CaelestisAstesia/protolab-drcom-d520/releases/tag/v0.1.0) is maintained by Sidravia and registers as `drcom-d520`. Install its wheel in the same Python environment as ProtoLab v0.2.0. This combination has passed synthetic loopback UDP tests on Linux.
+
 ## Run the echo server
 
 From a source checkout, create a Python 3.11+ environment and install the MCP extra if you need MCP:

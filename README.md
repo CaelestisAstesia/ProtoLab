@@ -17,6 +17,10 @@ Echo 提供两个控制动作：
 
 配置时将 `[run].protocol` 设为表中的协议 ID。安装第三方插件后，可用 `protolab protocols list` 查看当前环境支持的全部协议。
 
+### 外部插件
+
+[Dr.COM D520 v0.1.0](https://github.com/CaelestisAstesia/protolab-drcom-d520/releases/tag/v0.1.0) 由 Sidravia 维护，协议 ID 为 `drcom-d520`。将插件 wheel 与 ProtoLab v0.2.0 安装在同一 Python 环境即可发现。此组合已通过 Linux 回环 UDP 合成测试。
+
 ## 运行 echo
 
 使用 Python 3.11 或更新版本。在源码目录执行：
